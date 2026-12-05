@@ -7,10 +7,17 @@ Anthropic path is only probed for at runtime, the same way the OpenAI path alrea
   GET  /      health - the platform only checks that the port accepts connections
   POST /ask   {"question": "..."} -> {"question", "answer", "mode"}
 
-Provider: set LLM_PROVIDER to "openai" (default) or "anthropic", and the matching
-OPENAI_API_KEY / ANTHROPIC_API_KEY under Environment Variables with Sensitive on.
-With no key set the template still starts and answers - see NO_KEY_MESSAGE below, a deliberately
-better first impression than refusing to boot.
+Provider: set LLM_PROVIDER to "openai" (default) or "anthropic". Two ways to get a real model
+for that provider, checked in this order (AGENTGATEWAY_BASE_URL first - a platform-injected env
+var a directly-set key can never accidentally override):
+  "gateway" - the workspace connected this provider through Mind (Settings -> Mind -> "Route to
+              an AI model"). AGENTGATEWAY_BASE_URL is then set automatically; no key of any kind
+              is read from this agent in this mode - the platform's own gateway holds and
+              injects the real one.
+  "model"   - the matching OPENAI_API_KEY / ANTHROPIC_API_KEY was set directly on this agent,
+              no Mind connection involved.
+With neither configured, the template still starts and answers - see NO_KEY_MESSAGE below, a
+deliberately better first impression than refusing to boot.
 
 Make it yours: change the agents' roles and the tasks in build_crew().
 """
@@ -62,25 +69,61 @@ class StubLLM(BaseLLM):
         return False
 
 
+# AGENTGATEWAY_BASE_URL - set by the platform, never by you, whenever this workspace has
+# connected this provider through Mind (Settings -> Mind -> "Route to an AI model").
+# "/providers/<provider>" is the fixed path that provider's own HTTPRoute listens on - same
+# convention for every workspace, not something you configure here. No API key of any kind is
+# sent from this agent in gateway mode: the platform's own gateway holds the real one and
+# injects it server-side, so `api_key` below is a required-but-unused placeholder for crewai's
+# own `LLM` constructor, never a credential.
+_GATEWAY_PLACEHOLDER_KEY = "unused-gateway-injects-the-real-key"
+
+
 def _build_llm() -> BaseLLM:
-    """LLM_PROVIDER ("openai", the default, or "anthropic") and the matching key, read fresh on
-    every call (build_crew() below is called once per request, not once at import) - the same
-    "re-read on every request" behaviour template-langgraph's respond() already has. With no key
-    set, or the matching provider package missing, returns StubLLM instead of raising - the crew
-    always starts and always answers."""
+    """LLM_PROVIDER ("openai", the default, or "anthropic"), then AGENTGATEWAY_BASE_URL (a Mind
+    connection) or the matching direct key, read fresh on every call (build_crew() below is
+    called once per request, not once at import) - the same "re-read on every request"
+    behaviour template-langgraph's respond() already has. With neither configured, or the
+    matching provider package missing, returns StubLLM instead of raising - the crew always
+    starts and always answers."""
+    gateway_url = os.environ.get("AGENTGATEWAY_BASE_URL")
     provider = os.environ.get("LLM_PROVIDER", "openai").strip().lower()
     if provider == "anthropic":
-        if not os.environ.get("ANTHROPIC_API_KEY"):
+        if not gateway_url and not os.environ.get("ANTHROPIC_API_KEY"):
             return StubLLM(NO_KEY_MESSAGE)
         try:
             import anthropic  # noqa: F401  (native Anthropic path, "crewai[anthropic]"; not in requirements.txt by default)
         except ImportError:
-            return StubLLM("ANTHROPIC_API_KEY is set but the anthropic package is not in requirements.txt.")
+            return StubLLM(
+                "The anthropic package is not in requirements.txt - add it to use a real model (direct key or Mind)."
+            )
         model = f"anthropic/{os.environ.get('MODEL_NAME', 'claude-3-5-haiku-latest')}"
-        return LLM(model=model, max_tokens=4096)  # max_tokens is required for every Anthropic model
-    if not os.environ.get("OPENAI_API_KEY"):
+        if gateway_url:
+            # max_tokens is required for every Anthropic model, gateway or direct.
+            return LLM(
+                model=model,
+                max_tokens=4096,
+                base_url=f"{gateway_url}/providers/anthropic",
+                api_key=_GATEWAY_PLACEHOLDER_KEY,
+            )
+        return LLM(model=model, max_tokens=4096)
+    if not gateway_url and not os.environ.get("OPENAI_API_KEY"):
         return StubLLM(NO_KEY_MESSAGE)
-    return LLM(model=os.environ.get("MODEL_NAME", "gpt-4o-mini"))
+    model_name = os.environ.get("MODEL_NAME", "gpt-4o-mini")
+    if gateway_url:
+        return LLM(model=model_name, base_url=f"{gateway_url}/providers/openai", api_key=_GATEWAY_PLACEHOLDER_KEY)
+    return LLM(model=model_name)
+
+
+def _mode_for(llm: BaseLLM) -> str:
+    """"stub"/"gateway"/"model" for the response - split out of ask() so a test can check it
+    against an LLM object directly (base_url is only ever set by _build_llm's own gateway
+    branches above, never by StubLLM or a direct-key LLM)."""
+    if isinstance(llm, StubLLM):
+        return "stub"
+    if getattr(llm, "base_url", None):
+        return "gateway"
+    return "model"
 
 
 def build_crew() -> Crew:
@@ -130,7 +173,7 @@ def index() -> dict[str, str]:
 def ask(body: Ask) -> dict[str, str]:
     crew = build_crew()
     result = crew.kickoff(inputs={"question": body.question})
-    mode = "stub" if isinstance(crew.agents[0].llm, StubLLM) else "model"
+    mode = _mode_for(crew.agents[0].llm)
     return {"question": body.question, "answer": result.raw, "mode": mode}
 
 
