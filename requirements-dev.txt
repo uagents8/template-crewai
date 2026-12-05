@@ -2,3 +2,8 @@
 -r requirements.txt
 pytest==9.2.0
 ruff==0.17.6
+# tests/test_gateway_mode.py's Anthropic cases only: _build_llm's own "anthropic" probe import
+# needs this to not fall back to StubLLM. Matches crewai's own "anthropic" extra pin
+# (anthropic~=0.73.0). Not in requirements.txt - the platform's build still doesn't install it;
+# a customer who wants a real Anthropic model still adds it themselves (see README.md).
+anthropic==0.73.0
