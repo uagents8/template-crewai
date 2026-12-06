@@ -6,4 +6,4 @@ ruff==0.17.6
 # needs this to not fall back to StubLLM. Matches crewai's own "anthropic" extra pin
 # (anthropic~=0.73.0). Not in requirements.txt - the platform's build still doesn't install it;
 # a customer who wants a real Anthropic model still adds it themselves (see README.md).
-anthropic==0.73.0
+anthropic==2.17.0
