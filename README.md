@@ -6,8 +6,8 @@ A small [CrewAI](https://www.crewai.com) crew behind [FastAPI](https://fastapi.t
 [uAgents8](https://uagents8.com) and to replace with your own crew. One of three
 one-click framework templates: LangGraph, this one, and the OpenAI Agents SDK.
 
-> **Today, the badge opens the dashboard**, where **+ Deploy Agent -> Source -> Templates ->
-> CrewAI starter** deploys it in the steps below. **Use this as a GitHub template.**
+> **Today, the badge opens the dashboard**, where **+ Deploy Agent -> Source -> Start with a
+> template -> CrewAI starter** deploys it in the steps below. **Use this as a GitHub template.**
 > Click **Use this template** above to create your own copy in *your* GitHub account - never a
 > write back to this repository. Download the code instead if you'd rather redeploy through
 > Code Archive.
@@ -24,7 +24,7 @@ writer      turns those points into a short answer
 | Route | What it does |
 |---|---|
 | `GET /` | A friendly status answer: `{"status": "ok", "agent": "template-crewai"}`. |
-| `POST /ask` | Body `{"question": "..."}`. Answers `{"question", "answer", "mode"}`: `mode` is `"model"` once a key is set, `"stub"` otherwise. |
+| `POST /ask` | Body `{"question": "..."}`. Answers `{"question", "answer", "mode"}`: `mode` is `"model"` (a key set on this agent), `"gateway"` (a Mind connection), `"stub"` (neither yet) or `"error"` (the model call failed). |
 
 ```bash
 curl -X POST https://<your-agent>.uagents8.app/ask \
@@ -76,7 +76,7 @@ Checks: `pip install -r requirements-dev.txt && ruff check . && pytest`.
 
 1. Press **+ Deploy Agent**.
 2. **Details**: give it a name.
-3. **Source**: **Templates -> CrewAI starter** (fastest), or **GitHub** (this repository,
+3. **Source**: under **Start with a template**, pick **CrewAI starter** (fastest), or **GitHub** (this repository,
    branch `main`), or **Code Archive**: from this folder run
    `zip template-crewai.zip main.py requirements.txt` and upload the file.
 4. **Configure**: **Execution mode** **Continuous Service**, resource size **S** (512 MB - see
@@ -89,10 +89,8 @@ machine.
 
 ## Use a real model
 
-CrewAI already ships with OpenAI support (nothing to add). For Anthropic, add `anthropic` to
-`requirements.in`, resolve `requirements.txt` again (command in its header) and keep every pin.
-
-Then pick one:
+Nothing to add for either provider: CrewAI talks to OpenAI itself, and the `anthropic` package
+for the Anthropic path is already in `requirements.txt`. Pick one:
 
 **Through Mind (recommended - no key to manage here at all).** In your uAgents8 workspace, go
 to **Mind -> Route to an AI model**, pick the same provider as `LLM_PROVIDER` and a model, and
@@ -107,9 +105,13 @@ the matching `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` under **Environment Variable
 `build_crew()` answers with `mode: "model"` - only if `AGENTGATEWAY_BASE_URL` isn't set, which
 always takes priority (see `main.py`).
 
+If the model call fails - a wrong or expired key, an unknown `MODEL_NAME`, a rate limit -
+`POST /ask` still answers, with `mode: "error"` and a short answer naming the kind of error; the
+full error is in the agent's logs.
+
 Neither real mode is exercised by the smoke tests (they cover the offline, no-key, no-gateway
 path only) - `tests/test_gateway_mode.py` covers the gateway wiring itself without a real
-network call.
+network call, and `tests/test_model_errors.py` the failed-call answer.
 
 ## About this repository
 

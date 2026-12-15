@@ -3,7 +3,9 @@
   "slug": "crewai",
   "name": "CrewAI starter",
   "framework": "CrewAI",
-  "description": "A two-role CrewAI crew behind FastAPI.",
+  "description": "A two-agent team that answers your question: a researcher lists the key points, then a writer turns them into a short answer.",
+  "api_key_requirement": "required",
+  "api_key_note": "Needs an OpenAI or Anthropic API key for real answers. Without one it still deploys and replies, but only with steps for adding the key.",
   "language": "python",
   "entrypoint": "main.py",
   "recommended_size": "S",
@@ -40,7 +42,7 @@
       "label": "Model name",
       "required": false,
       "secret": false,
-      "help_text": "Optional override, e.g. gpt-4o-mini (OpenAI, default) or claude-3-5-haiku-latest (Anthropic, default)."
+      "help_text": "Optional override, e.g. gpt-4o-mini (OpenAI, default) or claude-haiku-5-5 (Anthropic, default)."
     }
   ],
   "sample_request": {

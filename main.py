@@ -1,8 +1,8 @@
 """A CrewAI crew behind FastAPI - the uAgents8 "CrewAI" template.
 
-Kept deliberately close to a small, proven two-agent crew shape - so nothing about the measured
-footprint changes: no extra provider package is installed by default (see requirements.txt); the
-Anthropic path is only probed for at runtime, the same way the OpenAI path already works.
+Kept deliberately close to a small, proven two-agent crew shape. Both providers work with no code
+change: CrewAI talks to OpenAI itself, and the `anthropic` package for the native Anthropic path
+ships in requirements.txt.
 
   GET  /      health - the platform only checks that the port accepts connections
   POST /ask   {"question": "..."} -> {"question", "answer", "mode"}
@@ -17,11 +17,14 @@ var a directly-set key can never accidentally override):
   "model"   - the matching OPENAI_API_KEY / ANTHROPIC_API_KEY was set directly on this agent,
               no Mind connection involved.
 With neither configured, the template still starts and answers - see NO_KEY_MESSAGE below, a
-deliberately better first impression than refusing to boot.
+deliberately better first impression than refusing to boot. A configured model whose call fails
+(a wrong or expired key, an unknown MODEL_NAME, a rate limit) is answered with mode "error" - see
+MODEL_ERROR_MESSAGE - instead of a bare 500.
 
 Make it yours: change the agents' roles and the tasks in build_crew().
 """
 
+import logging
 import os
 
 # The crew sends anonymous usage data by default; this sample makes no outbound call of its own. Delete to keep it on.
@@ -34,6 +37,17 @@ from fastapi import FastAPI  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 AGENT_NAME = "template-crewai"
+
+# The Anthropic model used when MODEL_NAME is unset. A retired model id fails every call, so keep
+# this on a current model (https://platform.claude.com/docs/en/about-claude/models/overview).
+DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5"
+
+MODEL_ERROR_MESSAGE = (
+    "The model call failed ({error}). Check the API key (or your Mind connection) and MODEL_NAME under "
+    "Environment Variables - a changed variable needs a redeploy - or try again in a moment."
+)
+
+logger = logging.getLogger(AGENT_NAME)
 
 NO_KEY_MESSAGE = (
     "Add your API key to see a real answer: set LLM_PROVIDER to \"openai\" or \"anthropic\" and the "
@@ -92,12 +106,12 @@ def _build_llm() -> BaseLLM:
         if not gateway_url and not os.environ.get("ANTHROPIC_API_KEY"):
             return StubLLM(NO_KEY_MESSAGE)
         try:
-            import anthropic  # noqa: F401  (native Anthropic path, "crewai[anthropic]"; not in requirements.txt by default)
+            import anthropic  # noqa: F401  (the native Anthropic path; ships in requirements.txt)
         except ImportError:
             return StubLLM(
-                "The anthropic package is not in requirements.txt - add it to use a real model (direct key or Mind)."
+                "The anthropic package is not installed - add it back to requirements.txt to use a real model."
             )
-        model = f"anthropic/{os.environ.get('MODEL_NAME', 'claude-3-5-haiku-latest')}"
+        model = f"anthropic/{os.environ.get('MODEL_NAME', DEFAULT_ANTHROPIC_MODEL)}"
         if gateway_url:
             # max_tokens is required for every Anthropic model, gateway or direct.
             return LLM(
@@ -116,9 +130,9 @@ def _build_llm() -> BaseLLM:
 
 
 def _mode_for(llm: BaseLLM) -> str:
-    """"stub"/"gateway"/"model" for the response - split out of ask() so a test can check it
-    against an LLM object directly (base_url is only ever set by _build_llm's own gateway
-    branches above, never by StubLLM or a direct-key LLM)."""
+    """"stub"/"gateway"/"model" for a successful answer ("error" is set by ask() itself) - split out
+    of ask() so a test can check it against an LLM object directly (base_url is only ever set by
+    _build_llm's own gateway branches above, never by StubLLM or a direct-key LLM)."""
     if isinstance(llm, StubLLM):
         return "stub"
     if getattr(llm, "base_url", None):
@@ -172,7 +186,14 @@ def index() -> dict[str, str]:
 @app.post("/ask")
 def ask(body: Ask) -> dict[str, str]:
     crew = build_crew()
-    result = crew.kickoff(inputs={"question": body.question})
+    try:
+        result = crew.kickoff(inputs={"question": body.question})
+    except Exception as exc:
+        # Raised, a failed model call turned every question into a bare 500. The exception goes to
+        # the agent's logs, never into the answer (its text can name the request or part of the key).
+        logger.exception("crew run failed")
+        answer = MODEL_ERROR_MESSAGE.format(error=type(exc).__name__)
+        return {"question": body.question, "answer": answer, "mode": "error"}
     mode = _mode_for(crew.agents[0].llm)
     return {"question": body.question, "answer": result.raw, "mode": mode}
 
