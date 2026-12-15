@@ -137,7 +137,7 @@ def _build_llm(mind_url: str | None = None) -> BaseLLM:
         return LLM(model=model, max_tokens=4096)
     if not mind_url and not os.environ.get("OPENAI_API_KEY"):
         return StubLLM(NO_KEY_MESSAGE)
-    model_name = os.environ.get("MODEL_NAME", "gpt-4o-mini")
+    model_name = os.environ.get("MODEL_NAME", "gpt-6-luna")
     if mind_url:
         return LLM(
             model=model_name,
