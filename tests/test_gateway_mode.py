@@ -3,11 +3,9 @@ platform's own gateway instead of the provider's default base URL - checked here
 _build_llm() directly, without ever calling kickoff()/.call() (no real network call; crewai's
 LLM only talks to the network when actually invoked).
 
-The Anthropic cases need the native `anthropic` package (requirements-dev.txt, dev-only -
-matches crewai's own "anthropic" extra pin) only because _build_llm's own probe import falls
-back to StubLLM without it, the same as a missing key would - requirements.txt, what the
-platform actually deploys, still doesn't install it; a customer who wants a real Anthropic
-model, gateway or direct, still adds it themselves (see README.md)."""
+The Anthropic cases rely on the native `anthropic` package, which ships in requirements.txt (what
+the platform deploys): _build_llm's own probe import would otherwise fall back to StubLLM, the
+same as a missing key would."""
 
 from main import StubLLM, _build_llm, _mode_for
 
