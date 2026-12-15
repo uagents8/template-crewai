@@ -24,7 +24,7 @@ writer      turns those points into a short answer
 | Route | What it does |
 |---|---|
 | `GET /` | A friendly status answer: `{"status": "ok", "agent": "template-crewai"}`. |
-| `POST /ask` | Body `{"question": "..."}`. Answers `{"question", "answer", "mode"}`: `mode` is `"model"` (a key set on this agent), `"gateway"` (a Mind connection), `"stub"` (neither yet) or `"error"` (the model call failed). |
+| `POST /ask` | Body `{"question": "..."}`. Answers `{"question", "answer", "mode"}`: `mode` is `"gateway"` (a model in Mind), `"model"` (a key set on this agent), `"stub"` (neither yet) or `"error"` (the model call failed). |
 
 ```bash
 curl -X POST https://<your-agent>.uagents8.app/ask \
@@ -35,10 +35,11 @@ curl -X POST https://<your-agent>.uagents8.app/ask \
 ## Pick a provider - or don't
 
 It needs **no API key and no network** to start. Set `LLM_PROVIDER` to `openai` (the default)
-or `anthropic`, and the matching `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` under
-**Environment Variables** (**Sensitive** on). With neither key set, `POST /ask` still answers -
-with a message that says exactly what to add - instead of refusing to start: a better first
-impression than a crash loop (see `uagents8.json`'s `env_vars`).
+or `anthropic`, then either connect that provider in **Mind** or set the matching
+`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` under **Environment Variables** (**Sensitive** on) - see
+[Use a real model](#use-a-real-model). With neither, `POST /ask` still answers - with a message
+that says exactly what to add - instead of refusing to start: a better first impression than a
+crash loop (see `uagents8.json`'s `env_vars`).
 
 The place you change to make it your own is `build_crew()` in `main.py` - the agents' roles,
 backstories and tasks.
@@ -90,28 +91,30 @@ machine.
 ## Use a real model
 
 Nothing to add for either provider: CrewAI talks to OpenAI itself, and the `anthropic` package
-for the Anthropic path is already in `requirements.txt`. Pick one:
+for the Anthropic path is already in `requirements.txt`. On every question `ask()` tries, in
+this order:
 
-**Through Mind (recommended - no key to manage here at all).** In your uAgents8 workspace, go
-to **Mind -> Route to an AI model**, pick the same provider as `LLM_PROVIDER` and a model, and
-paste your key there once. The platform sets `AGENTGATEWAY_BASE_URL` on every agent in that
-workspace automatically; this template detects it and routes through the platform's own
-gateway, which holds and injects your key - this agent never sees or sends it. `build_crew()`
-answers with `mode: "gateway"`.
+1. **A model in Mind (recommended - no key to manage here at all).** In your uAgents8 workspace,
+   go to **Mind -> AI Models -> Route to an AI model**, pick the same provider as `LLM_PROVIDER`
+   and a model, and paste your key there once. The platform gives every agent Mind's address;
+   this template sends the crew's model calls there, and Mind adds your key - this agent never
+   sees or sends it. `ask()` answers with `mode: "gateway"`. Connecting the model later works
+   without a redeploy: the next question uses it.
+2. **The key on this agent.** If Mind has no model of that provider (or your plan has no Mind),
+   the matching `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` under **Environment Variables**,
+   **Sensitive** on, is used instead - set it, then redeploy (a changed variable is only picked up
+   on the next deploy). `ask()` answers with `mode: "model"`.
+3. **Neither:** the answer says what to add, with `mode: "stub"`.
 
-**Directly on this agent.** Set `LLM_PROVIDER` (`anthropic`, or leave unset for `openai`) and
-the matching `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` under **Environment Variables**,
-**Sensitive** on, then redeploy - a changed variable is only picked up on the next deploy.
-`build_crew()` answers with `mode: "model"` - only if `AGENTGATEWAY_BASE_URL` isn't set, which
-always takes priority (see `main.py`).
+A model in Mind wins when both are there. If the model call fails - a wrong or expired key, an
+unknown `MODEL_NAME`, a rate limit - `POST /ask` still answers, with `mode: "error"` and a short
+answer naming the kind of error; the full error is in the agent's logs. Mind having no model of
+that provider is not such a failure: that is step 2.
 
-If the model call fails - a wrong or expired key, an unknown `MODEL_NAME`, a rate limit -
-`POST /ask` still answers, with `mode: "error"` and a short answer naming the kind of error; the
-full error is in the agent's logs.
-
-Neither real mode is exercised by the smoke tests (they cover the offline, no-key, no-gateway
-path only) - `tests/test_gateway_mode.py` covers the gateway wiring itself without a real
-network call, and `tests/test_model_errors.py` the failed-call answer.
+Neither real mode is exercised by the smoke tests (they cover the offline, no-key, no-Mind path
+only) - `tests/test_mind_fallback.py` checks the order above with crewai's real model clients and
+a fake network, `tests/test_gateway_mode.py` the Mind wiring itself, and
+`tests/test_model_errors.py` the failed-call answer.
 
 ## About this repository
 

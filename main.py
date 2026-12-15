@@ -8,15 +8,15 @@ ships in requirements.txt.
   POST /ask   {"question": "..."} -> {"question", "answer", "mode"}
 
 Provider: set LLM_PROVIDER to "openai" (default) or "anthropic". Two ways to get a real model
-for that provider, checked in this order (AGENTGATEWAY_BASE_URL first - a platform-injected env
-var a directly-set key can never accidentally override):
-  "gateway" - the workspace connected this provider through Mind (Settings -> Mind -> "Route to
-              an AI model"). AGENTGATEWAY_BASE_URL is then set automatically; no key of any kind
-              is read from this agent in this mode - the platform's own gateway holds and
-              injects the real one.
-  "model"   - the matching OPENAI_API_KEY / ANTHROPIC_API_KEY was set directly on this agent,
-              no Mind connection involved.
-With neither configured, the template still starts and answers - see NO_KEY_MESSAGE below, a
+for that provider, tried in this order on every question (see ask()):
+  "gateway" - the workspace connected this provider in Mind (Mind -> AI Models). The platform
+              sets Mind's address on every agent (see _mind_url()), so this template always
+              tries Mind first; no key of any kind is read from this agent in this mode - Mind
+              holds the real one and adds it to the request.
+  "model"   - Mind has no model of this provider (or this workspace has no Mind), and the
+              matching OPENAI_API_KEY / ANTHROPIC_API_KEY is set directly on this agent.
+A model connected in Mind later is used from the next question on, without a redeploy. With
+neither configured, the template still starts and answers - see NO_KEY_MESSAGE below, a
 deliberately better first impression than refusing to boot. A configured model whose call fails
 (a wrong or expired key, an unknown MODEL_NAME, a rate limit) is answered with mode "error" - see
 MODEL_ERROR_MESSAGE - instead of a bare 500.
@@ -50,8 +50,9 @@ MODEL_ERROR_MESSAGE = (
 logger = logging.getLogger(AGENT_NAME)
 
 NO_KEY_MESSAGE = (
-    "Add your API key to see a real answer: set LLM_PROVIDER to \"openai\" or \"anthropic\" and the "
-    "matching OPENAI_API_KEY or ANTHROPIC_API_KEY under Environment Variables (Sensitive on), then redeploy."
+    "Connect a model to see a real answer: connect one in Mind (AI Models, no redeploy needed), or set "
+    'LLM_PROVIDER to "openai" or "anthropic" and the matching OPENAI_API_KEY or ANTHROPIC_API_KEY under '
+    "Environment Variables (Sensitive on), then redeploy."
 )
 
 
@@ -83,27 +84,39 @@ class StubLLM(BaseLLM):
         return False
 
 
-# AGENTGATEWAY_BASE_URL - set by the platform, never by you, whenever this workspace has
-# connected this provider through Mind (Settings -> Mind -> "Route to an AI model").
-# "/providers/<provider>" is the fixed path that provider's own HTTPRoute listens on - same
-# convention for every workspace, not something you configure here. No API key of any kind is
-# sent from this agent in gateway mode: the platform's own gateway holds the real one and
-# injects it server-side, so `api_key` below is a required-but-unused placeholder for crewai's
-# own `LLM` constructor, never a credential.
+# Mind's address for model calls - set by the platform, never by you, on every agent of a
+# workspace. Set does NOT mean a model is connected there: a workspace that never connected one
+# (or has no Mind at all) has the address too, which is why ask() treats "Mind has no model" as
+# "try this agent's own key" rather than as an error. The first name is the current one; the
+# other two are older names the platform still sets, read so an agent keeps working whichever
+# one its deploy got.
+_MIND_URL_VARS = ("MIND_MODEL_BASE_URL", "AGENTGATEWAY_LLM_BASE_URL", "AGENTGATEWAY_BASE_URL")
+
+# "/providers/<provider>" is the fixed path each connected provider answers on - same for every
+# workspace, not something you configure here. No API key of any kind is sent from this agent
+# to Mind: Mind holds the real one and adds it server-side, so `api_key` below is a
+# required-but-unused placeholder for crewai's own `LLM` constructor, never a credential.
 _GATEWAY_PLACEHOLDER_KEY = "unused-gateway-injects-the-real-key"
 
 
-def _build_llm() -> BaseLLM:
-    """LLM_PROVIDER ("openai", the default, or "anthropic"), then AGENTGATEWAY_BASE_URL (a Mind
-    connection) or the matching direct key, read fresh on every call (build_crew() below is
-    called once per request, not once at import) - the same "re-read on every request"
-    behaviour template-langgraph's respond() already has. With neither configured, or the
-    matching provider package missing, returns StubLLM instead of raising - the crew always
-    starts and always answers."""
-    gateway_url = os.environ.get("AGENTGATEWAY_BASE_URL")
+def _mind_url() -> str | None:
+    for name in _MIND_URL_VARS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value.rstrip("/")
+    return None
+
+
+def _build_llm(mind_url: str | None = None) -> BaseLLM:
+    """The crew's model for LLM_PROVIDER ("openai", the default, or "anthropic"): the provider's
+    model in Mind when `mind_url` is given, otherwise the matching key on this agent. Read fresh
+    on every question (ask() builds the crew per question, not once at import). With no key, or
+    the matching provider package missing, returns StubLLM instead of raising - the crew always
+    starts and always answers. The Mind model does not retry (max_retries=0): with no model in
+    Mind, the question falls through to the agent's own key at once."""
     provider = os.environ.get("LLM_PROVIDER", "openai").strip().lower()
     if provider == "anthropic":
-        if not gateway_url and not os.environ.get("ANTHROPIC_API_KEY"):
+        if not mind_url and not os.environ.get("ANTHROPIC_API_KEY"):
             return StubLLM(NO_KEY_MESSAGE)
         try:
             import anthropic  # noqa: F401  (the native Anthropic path; ships in requirements.txt)
@@ -112,27 +125,33 @@ def _build_llm() -> BaseLLM:
                 "The anthropic package is not installed - add it back to requirements.txt to use a real model."
             )
         model = f"anthropic/{os.environ.get('MODEL_NAME', DEFAULT_ANTHROPIC_MODEL)}"
-        if gateway_url:
-            # max_tokens is required for every Anthropic model, gateway or direct.
+        if mind_url:
+            # max_tokens is required for every Anthropic model, through Mind or direct.
             return LLM(
                 model=model,
                 max_tokens=4096,
-                base_url=f"{gateway_url}/providers/anthropic",
+                base_url=f"{mind_url}/providers/anthropic",
                 api_key=_GATEWAY_PLACEHOLDER_KEY,
+                max_retries=0,
             )
         return LLM(model=model, max_tokens=4096)
-    if not gateway_url and not os.environ.get("OPENAI_API_KEY"):
+    if not mind_url and not os.environ.get("OPENAI_API_KEY"):
         return StubLLM(NO_KEY_MESSAGE)
     model_name = os.environ.get("MODEL_NAME", "gpt-4o-mini")
-    if gateway_url:
-        return LLM(model=model_name, base_url=f"{gateway_url}/providers/openai", api_key=_GATEWAY_PLACEHOLDER_KEY)
+    if mind_url:
+        return LLM(
+            model=model_name,
+            base_url=f"{mind_url}/providers/openai",
+            api_key=_GATEWAY_PLACEHOLDER_KEY,
+            max_retries=0,
+        )
     return LLM(model=model_name)
 
 
 def _mode_for(llm: BaseLLM) -> str:
-    """"stub"/"gateway"/"model" for a successful answer ("error" is set by ask() itself) - split out
+    """ "stub"/"gateway"/"model" for a successful answer ("error" is set by ask() itself) - split out
     of ask() so a test can check it against an LLM object directly (base_url is only ever set by
-    _build_llm's own gateway branches above, never by StubLLM or a direct-key LLM)."""
+    _build_llm's own Mind branches above, never by StubLLM or a direct-key LLM)."""
     if isinstance(llm, StubLLM):
         return "stub"
     if getattr(llm, "base_url", None):
@@ -140,8 +159,37 @@ def _mode_for(llm: BaseLLM) -> str:
     return "model"
 
 
-def build_crew() -> Crew:
-    llm = _build_llm()
+# The plain-text answers Mind itself gives when it has nothing for this provider: no route for it
+# ("route not found", 404) or a route left without a model ("no backends available"). A
+# provider's own errors - an unknown MODEL_NAME, a wrong key - always come back as JSON.
+_MIND_HAS_NO_MODEL_ANSWERS = {"route not found", "no backends available"}
+
+
+def _mind_has_no_model(exc: BaseException) -> bool:
+    """True when a call to Mind never reached a model: Mind is not there (the address does not
+    resolve, refuses the connection or never answers it) or has no model of this provider
+    connected. A timeout counts as "never answered": Mind ends a model call that runs longer
+    than five minutes with an answer of its own, so the client's own ten-minute timeout only
+    fires when Mind did not answer at all. CrewAI re-raises the provider's error as its
+    own (ConnectionError, ValueError, or the same error with itself as the cause), so this looks
+    through every cause and context."""
+    chain, todo = [], [exc]
+    while todo and len(chain) < 20:
+        error = todo.pop(0)
+        if error is None or any(error is seen for seen in chain):
+            continue
+        chain.append(error)
+        todo += [error.__cause__, error.__context__]
+    names = {cls.__name__ for error in chain for cls in type(error).__mro__}
+    if "APIConnectionError" in names:  # also its subclass APITimeoutError
+        return True
+    return any(
+        isinstance(getattr(error, "body", None), str) and error.body.strip().lower() in _MIND_HAS_NO_MODEL_ANSWERS
+        for error in chain
+    )
+
+
+def build_crew(llm: BaseLLM) -> Crew:
     researcher = Agent(
         role="researcher",
         goal="List the key points a good answer to the question needs",
@@ -183,19 +231,33 @@ def index() -> dict[str, str]:
     return {"status": "ok", "agent": AGENT_NAME}
 
 
+def _answer(question: str, llm: BaseLLM) -> dict[str, str]:
+    result = build_crew(llm).kickoff(inputs={"question": question})
+    return {"question": question, "answer": result.raw, "mode": _mode_for(llm)}
+
+
+def _error(question: str, exc: Exception) -> dict[str, str]:
+    # Raised, a failed model call turned every question into a bare 500. The exception goes to
+    # the agent's logs, never into the answer (its text can name the request or part of the key).
+    logger.error("crew run failed", exc_info=exc)
+    return {"question": question, "answer": MODEL_ERROR_MESSAGE.format(error=type(exc).__name__), "mode": "error"}
+
+
 @app.post("/ask")
 def ask(body: Ask) -> dict[str, str]:
-    crew = build_crew()
+    """Mind first, then this agent's own key, then StubLLM."""
+    mind_url = _mind_url()
+    if mind_url:
+        try:
+            return _answer(body.question, _build_llm(mind_url))
+        except Exception as exc:
+            if not _mind_has_no_model(exc):
+                return _error(body.question, exc)
+            logger.info("Mind has no model of this provider; trying this agent's own key")
     try:
-        result = crew.kickoff(inputs={"question": body.question})
+        return _answer(body.question, _build_llm())
     except Exception as exc:
-        # Raised, a failed model call turned every question into a bare 500. The exception goes to
-        # the agent's logs, never into the answer (its text can name the request or part of the key).
-        logger.exception("crew run failed")
-        answer = MODEL_ERROR_MESSAGE.format(error=type(exc).__name__)
-        return {"question": body.question, "answer": answer, "mode": "error"}
-    mode = _mode_for(crew.agents[0].llm)
-    return {"question": body.question, "answer": result.raw, "mode": mode}
+        return _error(body.question, exc)
 
 
 if __name__ == "__main__":

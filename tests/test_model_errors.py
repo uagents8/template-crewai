@@ -58,7 +58,7 @@ def test_a_failed_model_call_is_answered_with_mode_error(monkeypatch, provider, 
     monkeypatch.delenv("AGENTGATEWAY_BASE_URL", raising=False)
     monkeypatch.setenv("LLM_PROVIDER", provider)
     monkeypatch.setenv(key_var, "sk-wrong")
-    monkeypatch.setattr(main, "_build_llm", lambda: _FailingLLM())
+    monkeypatch.setattr(main, "_build_llm", lambda mind_url=None: _FailingLLM())
 
     response = client.post("/ask", json={"question": "Why use a crew?"})
 
