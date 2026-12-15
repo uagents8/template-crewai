@@ -4,6 +4,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # crewai pins anthropic~=0.73.0 (its "anthropic" extra), so a minor or major anthropic bump
+      # on its own can never resolve. Patch releases (0.73.x) still come through. Move anthropic
+      # together with the crewai release that allows a newer one, and revisit this rule then.
+      - dependency-name: "anthropic"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
