@@ -118,23 +118,26 @@ def _build_llm(mind_url: str | None = None) -> BaseLLM:
     if provider == "anthropic":
         if not mind_url and not os.environ.get("ANTHROPIC_API_KEY"):
             return StubLLM(NO_KEY_MESSAGE)
+        model_name = os.environ.get("MODEL_NAME", DEFAULT_ANTHROPIC_MODEL)
+        if mind_url:
+            # The gateway normalizes every provider's response to the OpenAI ``choices`` shape
+            # (agentgateway v1.8's "Completions" route type).  The ``anthropic/`` prefix tells
+            # litellm to expect Anthropic-format responses, which breaks.  ``openai/`` forces
+            # the OpenAI protocol, matching the gateway's actual response.  The model name in
+            # the request body is ignored anyway (pinned in the backend spec) (#3666).
+            return LLM(
+                model=f"openai/{model_name}",
+                base_url=f"{mind_url}/providers/anthropic",
+                api_key=_GATEWAY_PLACEHOLDER_KEY,
+                max_retries=0,
+            )
         try:
             import anthropic  # noqa: F401  (the native Anthropic path; ships in requirements.txt)
         except ImportError:
             return StubLLM(
                 "The anthropic package is not installed - add it back to requirements.txt to use a real model."
             )
-        model = f"anthropic/{os.environ.get('MODEL_NAME', DEFAULT_ANTHROPIC_MODEL)}"
-        if mind_url:
-            # max_tokens is required for every Anthropic model, through Mind or direct.
-            return LLM(
-                model=model,
-                max_tokens=4096,
-                base_url=f"{mind_url}/providers/anthropic",
-                api_key=_GATEWAY_PLACEHOLDER_KEY,
-                max_retries=0,
-            )
-        return LLM(model=model, max_tokens=4096)
+        return LLM(model=f"anthropic/{model_name}", max_tokens=4096)
     if not mind_url and not os.environ.get("OPENAI_API_KEY"):
         return StubLLM(NO_KEY_MESSAGE)
     model_name = os.environ.get("MODEL_NAME", "gpt-6-luna")

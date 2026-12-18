@@ -3,9 +3,9 @@
 call; crewai's LLM only talks to the network when actually invoked). tests/test_mind_fallback.py
 covers when Mind is used.
 
-The Anthropic cases rely on the native `anthropic` package, which ships in requirements.txt (what
-the platform deploys): _build_llm's own probe import would otherwise fall back to StubLLM, the
-same as a missing key would."""
+The gateway normalises every provider's response to the OpenAI ``choices`` shape (#3666), so the
+Anthropic gateway path uses an unprefixed model name (litellm's OpenAI protocol) instead of the
+``anthropic/`` prefix.  The direct-key path still uses the native ``anthropic/`` prefix."""
 
 from main import StubLLM, _build_llm, _mode_for
 
@@ -29,22 +29,30 @@ def test_openai_direct_key_uses_the_provider_default_base(monkeypatch):
     assert _mode_for(llm) == "model"
 
 
-def test_anthropic_through_mind_points_the_llm_at_mind(monkeypatch):
+def test_anthropic_through_mind_uses_openai_protocol(monkeypatch):
+    """The gateway returns OpenAI-format responses for every provider, so the model string
+    must NOT carry the ``anthropic/`` prefix (which tells litellm to expect Anthropic format)."""
     monkeypatch.setenv("LLM_PROVIDER", "anthropic")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     llm = _build_llm(GATEWAY_BASE_URL)
     assert not isinstance(llm, StubLLM)
     assert llm.base_url == f"{GATEWAY_BASE_URL}/providers/anthropic"
     assert llm.max_retries == 0
+    # crewai.LLM strips the prefix from `model` and picks the client from it - check the client.
+    assert llm.provider == "openai"
     assert _mode_for(llm) == "gateway"
 
 
-def test_anthropic_direct_key_uses_the_provider_default_base(monkeypatch):
+def test_anthropic_direct_key_uses_native_protocol(monkeypatch):
+    """Direct-key path uses the ``anthropic/`` prefix so litellm sends Anthropic-format
+    requests and expects Anthropic-format responses from the real Anthropic API."""
     monkeypatch.setenv("LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-direct-key")
     llm = _build_llm()
     assert not isinstance(llm, StubLLM)
     assert llm.base_url is None
+    # crewai.LLM strips the prefix from `model` and picks the client from it - check the client.
+    assert llm.provider == "anthropic"
     assert _mode_for(llm) == "model"
 
 

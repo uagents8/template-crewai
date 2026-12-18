@@ -9,6 +9,10 @@ transport, passed through crewai's own `client_params`), so what is checked is t
 crewai raises for each answer Mind can give: no such address, no answer to the connection,
 "route not found", "no backends available", a provider's own JSON error. Only the network is
 fake.
+
+The gateway (agentgateway) normalizes every provider's response to the OpenAI ``choices`` shape,
+so the Anthropic gateway path uses the ``openai/`` litellm prefix and ``openai.OpenAI`` as the
+SDK, while the direct-key path keeps ``anthropic/`` and ``anthropic.Anthropic`` (#3666).
 """
 
 import anthropic
@@ -94,7 +98,10 @@ class _Network:
             if isinstance(llm, main.StubLLM):
                 return llm
             side, inner = ("mind", self.mind_handler) if mind_url else ("direct", self.direct_handler)
-            sdk = anthropic.Anthropic if provider == "anthropic" else openai.OpenAI
+            if mind_url:
+                sdk = openai.OpenAI
+            else:
+                sdk = anthropic.Anthropic if provider == "anthropic" else openai.OpenAI
             llm._client = sdk(
                 base_url=llm.base_url,
                 api_key=llm.api_key or "sk-own-key",
@@ -107,8 +114,8 @@ class _Network:
 
 
 PROVIDERS = [
-    pytest.param("openai", "OPENAI_API_KEY", OPENAI_REPLY, id="openai"),
-    pytest.param("anthropic", "ANTHROPIC_API_KEY", ANTHROPIC_REPLY, id="anthropic"),
+    pytest.param("openai", "OPENAI_API_KEY", OPENAI_REPLY, OPENAI_REPLY, id="openai"),
+    pytest.param("anthropic", "ANTHROPIC_API_KEY", OPENAI_REPLY, ANTHROPIC_REPLY, id="anthropic"),
 ]
 
 
@@ -119,10 +126,12 @@ def _ask(monkeypatch, provider, *, mind_url=MIND_URL):
     return client.post("/ask", json={"question": "What is the capital of France?"}).json()
 
 
-@pytest.mark.parametrize(("provider", "key_var", "reply"), PROVIDERS)
+@pytest.mark.parametrize(("provider", "key_var", "gateway_reply", "direct_reply"), PROVIDERS)
 @pytest.mark.parametrize("answer", NO_MODEL_IN_MIND)
-def test_without_a_model_in_mind_the_agents_own_key_answers(monkeypatch, provider, key_var, reply, answer):
-    network = _Network(NO_MODEL_IN_MIND[answer], _answers(200, body=reply))
+def test_without_a_model_in_mind_the_agents_own_key_answers(
+    monkeypatch, provider, key_var, gateway_reply, direct_reply, answer
+):
+    network = _Network(NO_MODEL_IN_MIND[answer], _answers(200, body=direct_reply))
     network.install(monkeypatch, provider)
     monkeypatch.setenv(key_var, "sk-own-key")
 
@@ -134,12 +143,12 @@ def test_without_a_model_in_mind_the_agents_own_key_answers(monkeypatch, provide
     assert "direct" in network.calls
 
 
-@pytest.mark.parametrize(("provider", "key_var", "reply"), PROVIDERS)
+@pytest.mark.parametrize(("provider", "key_var", "gateway_reply", "direct_reply"), PROVIDERS)
 @pytest.mark.parametrize("answer", NO_MODEL_IN_MIND)
 def test_without_a_model_in_mind_or_a_key_the_connect_a_model_answer_comes_back(
-    monkeypatch, provider, key_var, reply, answer
+    monkeypatch, provider, key_var, gateway_reply, direct_reply, answer
 ):
-    network = _Network(NO_MODEL_IN_MIND[answer], _answers(200, body=reply))
+    network = _Network(NO_MODEL_IN_MIND[answer], _answers(200, body=direct_reply))
     network.install(monkeypatch, provider)
 
     body = _ask(monkeypatch, provider)
@@ -149,9 +158,9 @@ def test_without_a_model_in_mind_or_a_key_the_connect_a_model_answer_comes_back(
     assert set(network.calls) == {"mind"}
 
 
-@pytest.mark.parametrize(("provider", "key_var", "reply"), PROVIDERS)
-def test_a_model_in_mind_answers_even_with_an_own_key_set(monkeypatch, provider, key_var, reply):
-    network = _Network(_answers(200, body=reply), _answers(200, body=reply))
+@pytest.mark.parametrize(("provider", "key_var", "gateway_reply", "direct_reply"), PROVIDERS)
+def test_a_model_in_mind_answers_even_with_an_own_key_set(monkeypatch, provider, key_var, gateway_reply, direct_reply):
+    network = _Network(_answers(200, body=gateway_reply), _answers(200, body=direct_reply))
     network.install(monkeypatch, provider)
     monkeypatch.setenv(key_var, "sk-own-key")
 
